@@ -16,14 +16,21 @@
   const hero = document.getElementById('top');
 
   const themeNames = { auto: '自动', light: '浅色', dark: '深色' };
-  const storedTheme = localStorage.getItem('efr-theme');
+  const sharedTheme = localStorage.getItem('hj-theme');
+  const storedTheme = ['light', 'dark'].includes(sharedTheme) ? sharedTheme : localStorage.getItem('efr-theme');
   let theme = ['auto', 'light', 'dark'].includes(storedTheme) ? storedTheme : 'auto';
+  const themeColors = { light: '#f5efe1', dark: '#211c15' };
+  const themeMetas = Array.from(document.querySelectorAll('meta[name="theme-color"]'));
 
   function applyTheme(next) {
     theme = next;
     if (theme === 'auto') root.removeAttribute('data-theme');
     else root.setAttribute('data-theme', theme);
     localStorage.setItem('efr-theme', theme);
+    themeMetas.forEach(function (meta) {
+      const own = /dark/.test(meta.media) ? 'dark' : 'light';
+      meta.content = themeColors[theme === 'auto' ? own : theme];
+    });
     if (themeLabel) themeLabel.textContent = themeNames[theme];
     if (themeButton) themeButton.setAttribute('aria-label', `当前${themeNames[theme]}主题，点击切换`);
   }
@@ -36,16 +43,17 @@
   }
   applyTheme(theme);
 
-  const fontScales = [1, 1.1, 1.2];
+  const fontScales = [0.9, 1, 1.1, 1.2];
   const storedScale = Number(localStorage.getItem('efr-font-scale'));
   let fontScale = fontScales.includes(storedScale) ? storedScale : 1;
 
   function applyFontScale(next) {
     fontScale = next;
-    root.style.setProperty('--reading-size', `${18 * fontScale}px`);
+    if (fontScale === 1) root.style.removeProperty('--font-scale');
+    else root.style.setProperty('--font-scale', String(fontScale));
     localStorage.setItem('efr-font-scale', String(fontScale));
     if (fontLabel) fontLabel.textContent = `${Math.round(fontScale * 100)}%`;
-    if (fontButton) fontButton.setAttribute('aria-label', `当前正文字号${Math.round(fontScale * 100)}%，点击放大`);
+    if (fontButton) fontButton.setAttribute('aria-label', `当前正文字号${Math.round(fontScale * 100)}%，点击切换`);
   }
 
   if (fontButton) {
@@ -55,13 +63,21 @@
   }
   applyFontScale(fontScale);
 
+  function setBackgroundInert(state) {
+    document.querySelectorAll('#main-content, #top, .page-footer').forEach(function (element) {
+      element.inert = state;
+    });
+  }
+
   function openDrawer() {
     if (!sidebar || !menuButton || !backdrop) return;
     sidebar.classList.add('open');
+    sidebar.inert = false;
     backdrop.classList.add('visible');
     body.classList.add('drawer-open');
     menuButton.setAttribute('aria-expanded', 'true');
-    const firstLink = sidebar.querySelector('a');
+    setBackgroundInert(true);
+    const firstLink = sidebar.querySelector('.toc a.active') || sidebar.querySelector('.toc a') || sidebar.querySelector('a');
     if (firstLink) firstLink.focus();
   }
 
@@ -71,6 +87,7 @@
     backdrop.classList.remove('visible');
     body.classList.remove('drawer-open');
     menuButton.setAttribute('aria-expanded', 'false');
+    setBackgroundInert(false);
     if (restoreFocus) menuButton.focus();
   }
 
@@ -84,6 +101,11 @@
   document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape' && sidebar && sidebar.classList.contains('open')) closeDrawer(true);
   });
+  if (window.matchMedia) {
+    window.matchMedia('(max-width: 860px)').addEventListener('change', function (event) {
+      if (!event.matches && sidebar && sidebar.classList.contains('open')) closeDrawer(false);
+    });
+  }
 
   function buildToc() {
     if (!toc) return [];
@@ -119,18 +141,30 @@
   }
 
   const tocTargets = buildToc();
-  if ('IntersectionObserver' in window && tocTargets.length) {
-    const activeObserver = new IntersectionObserver(function (entries) {
-      const visible = entries
-        .filter(function (entry) { return entry.isIntersecting; })
-        .sort(function (a, b) { return a.boundingClientRect.top - b.boundingClientRect.top; });
-      if (!visible.length) return;
-      const current = tocTargets.find(function (item) { return item.element === visible[0].target; });
-      if (!current) return;
-      tocTargets.forEach(function (item) { item.link.classList.toggle('active', item === current); });
-      current.link.scrollIntoView({ block: 'nearest' });
-    }, { rootMargin: '-16% 0px -70% 0px', threshold: [0, .01] });
-    tocTargets.forEach(function (item) { activeObserver.observe(item.element); });
+  // 目录高亮由 index.html 里的 hj-patch-js 统一计算（滚动时二分查找当前章节）。
+
+  // 给每个小节标题一个稳定 id，便于分享链接和续读。
+  document.querySelectorAll('.report-part > .chapter[id]').forEach(function (chapter) {
+    let n = 0;
+    chapter.querySelectorAll(':scope > h3').forEach(function (heading) {
+      n += 1;
+      if (!heading.id) heading.id = `${chapter.id}-s${n}`;
+    });
+  });
+
+  // 不支持滚动驱动动画的浏览器：用滚动事件驱动进度条。
+  const progress = document.querySelector('.reading-progress');
+  if (progress && !(window.CSS && CSS.supports && CSS.supports('animation-timeline: scroll()'))) {
+    let progressQueued = false;
+    const updateProgress = function () {
+      progressQueued = false;
+      const range = root.scrollHeight - window.innerHeight;
+      progress.style.transform = `scaleX(${range > 0 ? Math.min(1, window.scrollY / range) : 0})`;
+    };
+    window.addEventListener('scroll', function () {
+      if (!progressQueued) { progressQueued = true; window.requestAnimationFrame(updateProgress); }
+    }, { passive: true });
+    updateProgress();
   }
 
   if (backToTop) {
